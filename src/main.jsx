@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Duck, Icon, Orbit, Portrait, Spark } from './Graphics';
 import { adjacentPreview, Panel, startingPixels } from './Panels';
@@ -15,6 +15,7 @@ import './styles.css';
 import './edition.css';
 import './art/gallery.css';
 import './recycle.css';
+import './archive.css';
 
 const windows = {
   about: { title: 'hello.txt', wide: 326, at: [.107, .22], small: [.04, .395] },
@@ -49,6 +50,30 @@ const defaultColor = '#43BDB5';
 const clamp = (n, min, max) => Math.min(Math.max(n, min), Math.max(min, max));
 const layer = (entry) => entry.order + (entry.pinned ? 100000 : 0);
 
+function archiveBounds(desktop, taskbar) {
+  const desk = desktop.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const top = viewport?.offsetTop ?? 0;
+  const height = viewport?.height ?? document.documentElement.clientHeight;
+  const left = viewport?.offsetLeft ?? 0;
+  const width = viewport?.width ?? document.documentElement.clientWidth;
+  const bottom = top + height - taskbar.offsetHeight;
+  return {
+    top: Math.max(8, top - desk.top + 8), bottom: Math.min(desk.height, bottom - desk.top) - 8,
+    left: Math.max(10, left - desk.left + 10), right: Math.min(desk.width, left + width - desk.left) - 10,
+  };
+}
+
+function keepArchiveInView(desktop, taskbar) {
+  const area = archiveBounds(desktop, taskbar);
+  const viewportHeight = window.visualViewport?.height ?? document.documentElement.clientHeight;
+  if ((window.visualViewport?.scale ?? 1) === 1 && area.bottom - area.top < Math.min(230, viewportHeight - taskbar.offsetHeight - 18)) {
+    desktop.scrollIntoView({ block: 'start' });
+    return archiveBounds(desktop, taskbar);
+  }
+  return area;
+}
+
 function Masthead() {
   const [paused, setPaused] = useState(false);
   return <header className="masthead">
@@ -72,8 +97,8 @@ function Masthead() {
 function DesktopWindow({ id, entry, position, hidden, actions, drag, panelProps }) {
   const info = windows[id];
   const title = `${info.title.toLowerCase().replace(/ /g, '-')}-window`;
-  return <section className="window" id={title} data-drag-box data-window-id={id} aria-labelledby={`title-${id}`}
-    hidden={hidden} tabIndex={-1} style={{ '--window-width': `${position.width}px`, left: position.x, top: position.y, zIndex: layer(entry) }}
+  return <section className={`window${position.height != null ? ' window--archive-fit' : ''}`} id={title} data-drag-box data-window-id={id} aria-labelledby={`title-${id}`}
+    hidden={hidden} tabIndex={-1} style={{ '--window-width': `${position.width}px`, height: position.height, left: position.x, top: position.y, zIndex: layer(entry) }}
     onPointerDown={() => actions.raise(id)} onFocusCapture={(event) => { if (event.target.matches(':focus-visible')) actions.raise(id); }}
     onKeyDown={id === 'viewer' ? (event) => {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -90,12 +115,15 @@ function DesktopWindow({ id, entry, position, hidden, actions, drag, panelProps 
         <button type="button" title="Close" aria-label={`Close ${info.title}`} onClick={() => actions.close(id)}><i className="control-close" /></button>
       </div>
     </div>
-    <div className="window-content" style={{ '--remaining-height': `${position.remaining}px` }}><Panel id={id} visible={!hidden} openCount={entry.opens ?? 1} {...panelProps} /></div>
+    <div className="window-content" style={position.height == null ? { '--remaining-height': `${position.remaining}px` } : undefined}>
+      <Panel id={id} visible={!hidden} openCount={entry.opens ?? 1} {...panelProps} />
+    </div>
   </section>;
 }
 
 function App() {
   const stage = useRef(null);
+  const taskbar = useRef(null);
   const desktopResetDialog = useRef(null);
   const focusRequest = useRef(null);
   const order = useRef(13);
@@ -115,6 +143,7 @@ function App() {
   const [artLarge, setArtLarge] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
   const [preview, setPreview] = useState(null);
+  const [archiveArea, setArchiveArea] = useState(null);
   const [message, setMessage] = useState('');
   const duckClicks = useRef(0);
   const menuButton = useRef(null);
@@ -129,6 +158,9 @@ function App() {
   const binShortcut = useRef(null);
   const unlockTimer = useRef(null);
   const binAudio = useArtSound(sound.getAudio, binFoley, true);
+  const posterPreview = preview && preview.group !== 'moodboard';
+  const watchArchiveArea = (entries.archive?.status === 'open' && Boolean(entries.archive.expanded)) ||
+    (entries.viewer?.status === 'open' && Boolean(posterPreview));
 
   useEffect(() => () => {
     clearTimeout(unlockTimer.current);
@@ -143,6 +175,45 @@ function App() {
     observer.observe(stage.current);
     return () => observer.disconnect();
   }, [desktopRevision]);
+
+  useLayoutEffect(() => {
+    if (!watchArchiveArea) return;
+    let frame;
+    let ensureSpace = false;
+    function measure(ensureSpace = false) {
+      const readBounds = ensureSpace ? keepArchiveInView : archiveBounds;
+      const area = readBounds(stage.current, taskbar.current);
+      setArchiveArea((old) => old && Object.keys(area).every((side) => old[side] === area[side]) ? old : area);
+    }
+    function queueMeasure() {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        measure(ensureSpace);
+        ensureSpace = false;
+      });
+    }
+    function resize() {
+      ensureSpace = true;
+      queueMeasure();
+    }
+    const viewport = window.visualViewport;
+    const observer = new ResizeObserver(queueMeasure);
+    observer.observe(stage.current);
+    observer.observe(taskbar.current);
+    window.addEventListener('scroll', queueMeasure, { passive: true });
+    window.addEventListener('resize', resize);
+    viewport?.addEventListener('resize', resize);
+    viewport?.addEventListener('scroll', queueMeasure);
+    measure();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener('scroll', queueMeasure);
+      window.removeEventListener('resize', resize);
+      viewport?.removeEventListener('resize', resize);
+      viewport?.removeEventListener('scroll', queueMeasure);
+    };
+  }, [watchArchiveArea, desktopRevision]);
 
   useEffect(() => {
     if (!menu) return;
@@ -172,16 +243,22 @@ function App() {
     focusRequest.current = requestAnimationFrame(callback);
   }
 
-  function focusWindow(id) {
+  function focusWindow(id, fitArchive) {
     scheduleFocus(() => {
       const node = stage.current?.querySelector(`[data-window-id="${id}"]`);
       if (!node || node.hidden) return;
       node.focus({ preventScroll: true });
-      if (size.compact) node.scrollIntoView({ block: 'nearest' });
+      if (!fitArchive && size.compact) node.scrollIntoView({ block: 'nearest' });
     });
   }
 
-  function open(id) {
+  function fitArchiveOnOpen(id) {
+    setArchiveArea(keepArchiveInView(stage.current, taskbar.current));
+    setPlaced((all) => ({ ...all, [id]: undefined }));
+  }
+
+  function open(id, fitArchive = id === 'archive' || (id === 'viewer' && Boolean(posterPreview))) {
+    if (fitArchive) fitArchiveOnOpen(id);
     const nextOrder = ++order.current;
     if (entries[id]?.status !== 'open' || (size.compact && entries[id]?.compact)) {
       if (id === 'bin') {
@@ -194,12 +271,13 @@ function App() {
     setEntries((all) => {
       const current = all[id];
       const fresh = !current || current.status === 'closed';
-      return { ...all, [id]: { ...current, status: 'open', compact: false, order: nextOrder, opens: (current?.opens ?? (current ? 1 : 0)) + Number(fresh) } };
+      return { ...all, [id]: { ...current, status: 'open', compact: false, order: nextOrder, opens: (current?.opens ?? (current ? 1 : 0)) + Number(fresh),
+        ...(id === 'archive' ? { expanded: true } : {}) } };
     });
     setActive(id);
     setMenu(null);
     setItemMenu(null);
-    focusWindow(id);
+    focusWindow(id, fitArchive);
   }
 
   function openArt(scene) {
@@ -240,8 +318,14 @@ function App() {
   }
 
   function onPreview(group, id) {
-    setPreview({ group, id });
-    if (active !== 'viewer' || entries.viewer?.status !== 'open') open('viewer');
+    setPreview((old) => ({ group, id, opening: (old?.opening ?? 0) + 1 }));
+    if (group !== 'moodboard' || active !== 'viewer' || entries.viewer?.status !== 'open') {
+      open('viewer', group !== 'moodboard');
+    }
+  }
+
+  function stepPreview(offset) {
+    setPreview((old) => old && { ...old, id: adjacentPreview(old, offset) });
   }
 
   function resetDesktop() {
@@ -416,6 +500,17 @@ function App() {
   }
 
   function getPosition(id, info) {
+    const archiveIndex = id === 'archive' && entries.archive.expanded;
+    if (archiveArea && (archiveIndex || (id === 'viewer' && posterPreview))) {
+      const width = Math.max(1, Math.min(archiveArea.right - archiveArea.left, archiveIndex ? 900 : 1140));
+      const height = Math.max(1, Math.min(archiveArea.bottom - archiveArea.top, archiveIndex ? 500 : Infinity));
+      const saved = placed[id];
+      return {
+        x: saved ? clamp(saved.x * size.width, archiveArea.left, archiveArea.right - width) : (archiveArea.left + archiveArea.right - width) / 2,
+        y: saved ? clamp(saved.y * size.height, archiveArea.top, archiveArea.bottom - height) : (archiveArea.top + archiveArea.bottom - height) / 2,
+        width, height,
+      };
+    }
     const enlarged = id === 'touch' && artLarge;
     const home = enlarged ? [.031, .018] : size.compact ? info.small : info.at;
     const width = Math.min(enlarged ? 1080 : info.wide, size.width - 20);
@@ -523,9 +618,9 @@ function App() {
 
   const actions = {
     raise, pin, close: (id) => dismiss(id, 'closed'), minimize: (id) => dismiss(id, 'minimized'),
-    stepPreview: (offset) => onPreview(preview.group, adjacentPreview(preview, offset)),
+    stepPreview,
   };
-  const panelProps = { open, openArt, preview, onPreview, pixels, setPixels, desktopColor: color,
+  const panelProps = { open, openArt, preview, onPreview, stepPreview, pixels, setPixels, desktopColor: color,
     recycle, dispatchRecycle, binAudio, binItem, openBinItem, updateBin, resetBin,
     closeCertificate: () => { if (entries.certificate && entries.certificate.status !== 'closed') dismiss('certificate', 'closed'); },
     setDesktopColor: setColor, artScene, setArtScene, artLarge, artForeground: active === 'touch',
@@ -622,7 +717,7 @@ function App() {
         }}><Icon name="bin" />Move to Recycle Bin</button>
       </div>}
     </section>
-    <nav className="taskbar" aria-label="Desktop taskbar">
+    <nav ref={taskbar} className="taskbar" aria-label="Desktop taskbar">
       <div className="start">
         <button className="button button--yellow start-button" ref={menuButton} type="button" aria-expanded={menu === 'files'} aria-controls="file-menu" onClick={() => setMenu(menu === 'files' ? null : 'files')}>
           <span className="start-mark" aria-hidden="true">▦</span> Files

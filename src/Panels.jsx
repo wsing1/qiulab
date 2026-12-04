@@ -6,6 +6,7 @@ import { PressGame } from './PressGame';
 import { Certificate } from './Certificate';
 import { BinItem, RecycleBin } from './RecycleBin';
 import { PrivateCanvas } from './PrivateCanvas';
+import { ArchivePreview } from './ArchivePreview';
 import { curiosities, experiments, fragments, moodboard, secret, siteCopy } from './data/content';
 import { posters } from './data/posters';
 
@@ -230,33 +231,29 @@ export function adjacentPreview(preview, offset) {
   return items[(index + offset + items.length) % items.length].id;
 }
 
-function Preview({ preview, onPreview }) {
+function Preview({ preview, stepPreview, visible }) {
   const items = previewGroups[preview.group];
   const index = items.findIndex(({ id }) => id === preview.id);
   const item = items[index];
-  const [view, setView] = useState({ id: item.id, zoomed: false, failed: false });
-  if (view.id !== item.id) setView({ id: item.id, zoomed: false, failed: false });
-  const { zoomed, failed } = view;
-  const archived = Boolean(item.originalName);
-  const caption = archived ? (item.credit || (item.reference ? 'Reference image' : 'Poster')) : [item.type ?? 'Sample poster', item.series, item.year].filter(Boolean).join(' / ');
+  if (preview.group !== 'moodboard') return <ArchivePreview key={preview.opening}
+    item={item} index={index} total={items.length} step={stepPreview} visible={visible} />;
+  return <MoodboardPreview key={item.id} item={item} index={index} total={items.length} step={stepPreview} />;
+}
+
+function MoodboardPreview({ item, index, total, step }) {
+  const [failed, setFailed] = useState(false);
+  const caption = [item.type ?? 'Sample poster', item.series, item.year].filter(Boolean).join(' / ');
   return <div className="preview-body">
-    <div key={item.id} className={`preview-image${zoomed ? ' preview-image--original' : ''}`} tabIndex={zoomed ? 0 : undefined}
-      role={zoomed ? 'region' : undefined} aria-label={zoomed ? 'Original size image' : undefined}
-      onKeyDown={zoomed ? (event) => {
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') event.stopPropagation();
-      } : undefined}>
-      {!failed && <img src={item.image} alt={item.title}
-        onError={() => setView((current) => current.id === item.id ? { ...current, failed: true } : current)} />}
+    <div className="preview-image">
+      {!failed && <img src={item.image} alt={item.title} onError={() => setFailed(true)} />}
       {failed && <p className="preview-failure" role="status">Image could not be loaded.</p>}
     </div>
     <div className="preview-caption"><div>{caption && <p className="panel-label">{caption}</p>}<h2>{item.title}</h2>
       {item.description && <p>{item.description}</p>}{item.source && <a href={item.source} target="_blank" rel="noreferrer">Artwork record</a>}</div>
       <div className="nav-row">
-        {archived && <button className="button" type="button" aria-disabled={failed || undefined} aria-pressed={zoomed}
-          onClick={() => { if (!failed) setView({ ...view, zoomed: !zoomed }); }}>{zoomed ? 'Fit' : '100%'}</button>}
-        <button className="button" onClick={() => onPreview(preview.group, adjacentPreview(preview, -1))}>Previous</button>
-        <span>{index + 1} / {items.length}</span>
-        <button className="button" onClick={() => onPreview(preview.group, adjacentPreview(preview, 1))}>Next</button>
+        <button className="button" onClick={() => step(-1)}>Previous</button>
+        <span>{index + 1} / {total}</span>
+        <button className="button" onClick={() => step(1)}>Next</button>
       </div>
     </div>
   </div>;
